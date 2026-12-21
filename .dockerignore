@@ -1,0 +1,11 @@
+*
+!server/
+!server/*.mjs
+!src/
+!src/core/
+!src/core/storage.ts
+!package.json
+!dist/
+!dist/**
+.env*
+*.sqlite*

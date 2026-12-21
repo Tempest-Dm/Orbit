@@ -1,0 +1,380 @@
+/* Keep the dialog controls available while scrolling long lists or options. */
+.modal[open]:has(> .studio-tabs),
+.modal[open]:has(> .network-tool) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal[open]:is(:has(> .studio-tabs), :has(> .network-tool)) .modal-head {
+  flex: none;
+  margin-bottom: 0;
+}
+.modal:has(> .studio-tabs) .modal-head {
+  border-bottom: 0;
+  padding-bottom: 8px;
+}
+.studio-tabs.profile-tabs {
+  margin-bottom: 1px;
+  flex: none;
+  gap: 0;
+}
+.studio-tabs button {
+  min-height: 44px;
+}
+.studio-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: 12px;
+  padding: 0 8px 6px;
+  margin: 0 -8px;
+}
+.studio-scroll h3 {
+  margin: 22px 0 12px;
+  font-size: 17px;
+}
+.studio-scroll .theme-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.studio-scroll .theme-choice {
+  padding: 8px;
+  font-size: 12px;
+}
+.studio-scroll .theme-choice.chosen {
+  background: color-mix(in srgb, var(--accent) 7%, var(--side));
+}
+.theme-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+.theme-caption svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+.studio-scroll .studio-range {
+  margin: 18px 0;
+}
+.studio-scroll .studio-range input {
+  margin: 4px 0 0;
+  height: 24px;
+  cursor: pointer;
+}
+.studio-scroll .studio-toggle {
+  margin: 0;
+  min-height: 42px;
+  cursor: pointer;
+}
+.studio-scroll .studio-toggle input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  flex: none;
+}
+.studio-scroll .modal-controls {
+  margin-top: 10px;
+}
+.studio-scroll p[role='status']:empty {
+  display: none;
+}
+
+.network-tool {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.network-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+}
+.network-actions .secondary[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--side));
+}
+.network-filter {
+  flex: 1;
+  min-width: 130px;
+  position: relative;
+}
+.network-filter svg {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--muted);
+}
+.modal .network-filter input.field {
+  padding-left: 36px;
+}
+.network-empty {
+  min-height: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 15px;
+  color: var(--muted);
+}
+.network-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-block: 8px;
+}
+.network-list {
+  display: grid;
+  position: relative;
+  gap: 6px;
+  align-content: start;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+}
+.network-entry {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  text-align: left;
+  line-height: 1.4;
+  padding: 12px;
+  gap: 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.network-entry:focus-visible {
+  outline-offset: -3px;
+}
+.network-entry[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--side));
+}
+.entry-number {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--surface);
+  min-width: 26px;
+  min-height: 26px;
+  padding: 3px;
+  border-radius: var(--radius);
+  display: grid;
+  place-items: center;
+}
+.network-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.network-copy small {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.network-copy strong {
+  font-weight: 620;
+}
+.network-copy .entry-error,
+.modal .entry-error {
+  color: var(--danger);
+}
+.modal .network-count {
+  margin: 10px 0 0;
+}
+.network-message,
+.network-count {
+  flex: none;
+}
+.diagram {
+  display: grid;
+  align-content: center;
+  min-width: 0;
+  border-radius: var(--radius);
+  background:
+    radial-gradient(
+      ellipse at 50% 48%,
+      color-mix(in srgb, var(--accent) 8%, transparent),
+      transparent 68%
+    ),
+    var(--bg);
+  border: 1px solid var(--line);
+  padding: 8px;
+  margin-bottom: 12px;
+}
+.diagram-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.diagram-caption strong {
+  flex: 1;
+  font: 700 16px/1.38 var(--font-head);
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  text-align: center;
+  min-width: 0;
+}
+.diagram-caption .icon-btn {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.diagram-stage {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: clamp(280px, 36dvh, 340px);
+}
+.network-scene .diagram-stage canvas {
+  height: 100%;
+}
+.diagram-lines {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  stroke: color-mix(in srgb, var(--accent) 22%, transparent);
+  stroke-width: 0.32;
+}
+.diagram-lines line.active {
+  stroke: var(--accent);
+  stroke-width: 0.56;
+}
+.diagram-point {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 620;
+}
+.diagram-point[aria-pressed='true'],
+.network-entry[aria-pressed='true'] .entry-number {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.nexus-scene .scene-tools {
+  flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  gap: 6px;
+  margin: 8px 0 0;
+}
+.nexus-scene .scene-tools span {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  min-width: 44px;
+  text-align: center;
+}
+.nexus-scene .scene-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text);
+  width: auto;
+  min-width: 39px;
+  min-height: 39px;
+  padding: 0 9px;
+  background: var(--side);
+  border-radius: 10px;
+}
+.nexus-scene .scene-tools button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.nexus-scene .scene-tools button svg {
+  width: 16px;
+  height: 16px;
+}
+@media (min-width: 761px) and (min-height: 660px) {
+  .modal[open]:has(> .network-tool) {
+    width: min(934px, calc(100% - 56px));
+  }
+  .network-body.with-diagram {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 18px;
+    overflow: hidden;
+  }
+  .network-body .diagram {
+    margin-bottom: 0;
+  }
+  .network-body.with-diagram .network-list {
+    max-height: clamp(365px, 54dvh, 475px);
+    overflow-y: auto;
+    scroll-padding-block: 6px;
+  }
+  .network-body:not(.with-diagram) .network-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px), (max-height: 659px) {
+  .network-body .diagram-stage {
+    height: 273px;
+  }
+  .modal .network-actions .secondary {
+    min-height: 44px;
+    padding-inline: 10px;
+  }
+  .nexus-scene .scene-tools span {
+    display: none;
+  }
+  .nexus-scene .scene-tools button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .diagram-point {
+    width: 44px;
+    height: 44px;
+  }
+  .network-tool {
+    gap: 12px;
+  }
+}
+@media (max-width: 620px) {
+  .studio-scroll .theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .studio-scroll .studio-toggle {
+    min-height: 44px;
+  }
+  .studio-scroll .studio-range input {
+    height: 34px;
+  }
+}
+@media (max-height: 500px) {
+  .modal[open]:has(> .network-tool),
+  .modal[open]:has(> .studio-tabs) {
+    overflow-y: auto;
+  }
+  .network-tool,
+  .studio-scroll {
+    flex: none;
+  }
+  .network-body {
+    overflow: visible;
+  }
+}

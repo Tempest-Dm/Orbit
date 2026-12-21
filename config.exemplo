@@ -1,0 +1,27 @@
+# Copie para .env.local. Nunca use VITE_ em chaves privadas.
+# Para o modo Orbit Smart, preencha pelo menos uma chave de IA.
+ORBIT_GROQ_KEY=
+ORBIT_OPENROUTER_KEY=
+ORBIT_GEMINI_KEY=
+
+# Opcional. Habilite também no painel do gateway, com plano Workers Free confirmado.
+ORBIT_CLOUDFLARE_TOKEN=
+ORBIT_CLOUDFLARE_ACCOUNT=
+ORBIT_CLOUDFLARE_FREE=false
+
+# Produção via npm start. Domínio HTTPS sem barra final e remetente validado no Resend.
+ORBIT_PUBLIC_URL=
+ORBIT_RESEND_KEY=
+ORBIT_MAIL_FROM=
+ORBIT_DATA_DIR=./data
+ORBIT_ADMIN_EMAIL=
+ORBIT_DAILY_REQUESTS=60
+# Use 1 somente se um proxy confiável for a única entrada e definir X-Forwarded-For.
+ORBIT_TRUST_PROXY=0
+PORT=3000
+
+# Limites opcionais por processo e provedor. Zero desativa esse limite específico.
+ORBIT_LIMIT_OPENROUTER=0
+ORBIT_LIMIT_GROQ=0
+ORBIT_LIMIT_GEMINI=0
+ORBIT_LIMIT_CLOUDFLARE=0

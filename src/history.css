@@ -1,0 +1,156 @@
+/* Keep the message title and date independent of the options button. */
+.sidebar .side-history {
+  min-height: 185px;
+}
+.history-row .history-open {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 9px 5px 9px 11px;
+}
+.history-open .history-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  color: var(--text);
+}
+.history-open:focus-visible .history-title {
+  -webkit-line-clamp: unset;
+}
+.history-open small {
+  font-size: 11px;
+  line-height: 1.4;
+  display: flex;
+  gap: 6px;
+  color: var(--muted);
+}
+.history-open time {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.history-open time + span::before {
+  content: '·';
+  margin-right: 6px;
+}
+.history-row.active .history-title {
+  font-weight: 600;
+}
+.history-row .row-edit {
+  flex: none;
+  height: 40px;
+  width: 36px;
+}
+@container sidebar (max-width:230px) {
+  .history-open time + span {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .history-row .row-edit {
+    height: 44px;
+    width: 44px;
+  }
+  .side-history .search input {
+    font-size: 16px;
+  }
+}
+.history-row button:focus-visible,
+.model-list button:focus-visible,
+.codehead button:focus-visible,
+.codebox pre:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.modal .catalog-current {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent);
+}
+.modal .registry-filters select {
+  flex-basis: 168px;
+}
+.model-row .catalog-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.model-row .model-item.selected {
+  border-left: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.model-row .model-item.selected strong {
+  color: var(--text);
+}
+
+/* Preserve the original source string when toggling soft line breaks. */
+.codebox {
+  container: code / inline-size;
+}
+.codebox .codehead {
+  gap: 4px;
+  padding: 4px 6px 4px 12px;
+  font-size: 12px;
+}
+.codebox .codehead > span {
+  margin-right: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.codebox .codehead button,
+.code-scroll-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.codebox .codehead button {
+  flex: none;
+  color: var(--text);
+  min-height: 34px;
+  padding-inline: 10px;
+  border-radius: 8px;
+}
+.codebox .codehead button[aria-pressed='true'] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--side));
+}
+.codehead svg,
+.code-scroll-hint svg {
+  width: 15px;
+  height: 15px;
+}
+.codebox pre code {
+  display: block;
+  width: max-content;
+}
+.codebox pre.wrapped code {
+  white-space: pre-wrap;
+  width: auto;
+  overflow-wrap: anywhere;
+}
+.code-scroll-hint {
+  justify-content: flex-end;
+  padding: 4px 12px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+@container code (max-width: 380px) {
+  .codebox .codehead button {
+    min-width: 40px;
+    min-height: 40px;
+    justify-content: center;
+  }
+  .codehead button:last-child span {
+    display: none;
+  }
+}
+@container code (max-width: 250px) {
+  .codebox .codehead button span {
+    display: none;
+  }
+}

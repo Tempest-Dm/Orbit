@@ -7,10 +7,22 @@ import {
   KeyRound,
   LockKeyhole,
   CircleMinus,
+  Check,
+  Cloud,
+  TextQuote,
+  RotateCcw,
   Route,
 } from 'lucide-react';
 import { Icon, Modal } from './Common';
-import { providers, readPrefs, writePrefs, defaultPrefs, providerOf } from '../core/advanced';
+import {
+  providers,
+  readPrefs,
+  writePrefs,
+  defaultPrefs,
+  providerOf,
+  type GatewayPrefs,
+  type Provider,
+} from '../core/advanced';
 import { puterHealth } from '../core/gateway';
 import { modelName, defaults } from '../core/models';
 import { compactModel, type Destination } from '../core/destination';
@@ -41,10 +53,23 @@ type Stats = {
   quota: Quota | null;
   configured?: boolean;
   sessionLimit?: number | null;
+  availability?: 'not-configured' | 'limited' | 'cooldown' | 'observed' | 'unknown' | 'error';
 };
 type Health = {
   dailyLimit?: number;
   dailyUsed?: number;
+  activeRequests?: number;
+  concurrencyLimit?: number;
+  dailyProviders?: Record<
+    string,
+    {
+      attempts: number;
+      successes: number;
+      failures: number;
+      cancelled: number;
+      averageMs: number | null;
+    }
+  >;
   canViewKeyUsage?: boolean;
   scope: 'server-session' | 'user-session';
   now: number;
@@ -171,15 +196,162 @@ function Result({
   if (s.configured === false) return <Status kind="paused">Sem configuração</Status>;
   return <Status kind="waiting">Sem envios</Status>;
 }
+// Cloudflare used to have two independent preferences. Respect the previous
+// effective state until the user explicitly changes it.
+function enabled(prefs: GatewayPrefs, provider: Provider) {
+  return !prefs.disabled.includes(provider) && (provider !== 'cloudflare' || prefs.cloudflare);
+}
+const contextLabel = (budget: number) => (budget ? fmt(budget) + ' caracteres' : 'Histórico completo');
+
+function availability(name: Provider, health: Health | null) {
+  if (name === 'puter') {
+    const until = puterHealth().blockedUntil;
+    if (until > Date.now()) return 'Pausa nesta aba até ' + clock(until);
+    try {
+      if (window.puter?.auth) return sdk().auth.isSignedIn() ? 'Conta conectada' : 'Conta desconectada';
+    } catch {
+      /* The external SDK is optional. */
+    }
+    return 'Sessão não consultada';
+  }
+  const s = health?.providers[name];
+  if (!health || !s || s.configured == null) return 'Sem dados do servidor';
+  if (!s.configured) return 'Sem configuração no servidor';
+  if (s.availability === 'limited') return 'Limite do servidor atingido';
+  if (s.blockedUntil > health.now) return 'Pausa até ' + clock(s.blockedUntil);
+  if (s.availability === 'cooldown') return 'Pausa temporária';
+  const blocked = Object.entries(health.routes).filter(
+    ([id, r]) => routeOwner(id) === name && r.blockedUntil > health.now,
+  );
+  if (blocked.length)
+    return blocked.length === 1 ? '1 rota em pausa' : blocked.length + ' rotas em pausa';
+  if (s.attempts > s.successes + s.failures + s.canceled) return 'Envio em andamento';
+  if (s.availability === 'observed' || s.lastStatus === 200) return 'Último envio concluído';
+  if (s.availability === 'error' || s.lastStatus) return 'Último envio sem êxito';
+  return 'Configurado · sem teste';
+}
+
+function ProviderSwitch({
+  name,
+  prefs,
+  health,
+  disabled,
+  update,
+}: {
+  name: Provider;
+  prefs: GatewayPrefs;
+  health: Health | null;
+  disabled: boolean;
+  update: (next: GatewayPrefs) => void;
+}) {
+  const checked = enabled(prefs, name);
+  const statusId = 'gw-state-' + name;
+  return (
+    <label className="gw-provider-switch">
+      <span className="gw-provider-info">
+        <strong>{labels[name]}</strong>
+        <span id={statusId}>{availability(name, health)}</span>
+      </span>
+      <span className="gw-choice" aria-hidden="true">
+        {checked ? 'Ativo' : 'Inativo'}
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label={labels[name]}
+        aria-describedby={statusId}
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => {
+          const on = e.target.checked;
+          const other = prefs.disabled.filter((p) => p !== name);
+          update({
+            ...prefs,
+            disabled: on || name === 'cloudflare' ? other : [...other, name],
+            cloudflare: name === 'cloudflare' ? on : prefs.cloudflare,
+          });
+        }}
+      />
+    </label>
+  );
+}
+
+function DailyUsage({ health }: { health: Health }) {
+  const entries = Object.entries(health.dailyProviders ?? {});
+  return (
+    <section className="gw-daily">
+      <h3>Minha conta no Orbit</h3>
+      {health.activeRequests != null && health.concurrencyLimit != null && (
+        <p>
+          Envios simultâneos em andamento · {fmt(health.activeRequests)} de{' '}
+          {fmt(health.concurrencyLimit)}
+        </p>
+      )}
+      {entries.length ? (
+        <ul>
+          {entries.map(([name, record]) => (
+            <li key={name}>
+              <strong>{labels[name] ?? name}</strong>
+              <span>
+                {fmt(record.attempts)} {record.attempts === 1 ? 'tentativa' : 'tentativas'}
+              </span>
+              <span>
+                {fmt(record.successes)} com êxito · {fmt(record.failures)}{' '}
+                {record.failures === 1 ? 'falha' : 'falhas'} · {fmt(record.cancelled)}{' '}
+                {record.cancelled === 1 ? 'cancelada' : 'canceladas'}
+              </span>
+              <span>
+                Duração média · {record.averageMs == null ? 'Sem dados' : fmt(record.averageMs) + ' ms'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>Sem registros por provedor para hoje.</p>
+      )}
+      <p>
+        Os totais diários usam o horário UTC. Cada tentativa enviada pelo servidor conta para o limite do
+        Orbit, inclusive em comparações e trocas de rota.
+      </p>
+    </section>
+  );
+}
+
 export function GatewayPanel({ close, busy, requested, destination }: Props) {
-  const [prefs, setPrefs] = useState(readPrefs);
+  const [applied, setApplied] = useState(readPrefs);
+  const [prefs, setPrefs] = useState(applied);
+  const dirty =
+    prefs.contextBudget !== applied.contextBudget ||
+    providers.some((p) => enabled(prefs, p) !== enabled(applied, p));
+  const selected = providers.filter((p) => enabled(prefs, p));
   const [health, setHealth] = useState<Health | null>(null);
   const [failure, setFailure] = useState('');
   const [revision, refresh] = useState(0);
   const [puter, setPuter] = useState('Sem consulta');
   const [orUsage, setOrUsage] = useState('Sem consulta');
   const [loading, setLoading] = useState(false);
-  const [saved, setSaved] = useState('');
+  const [notice, setNotice] = useState('');
+  const [saveError, setSaveError] = useState(false);
+  function edit(next: GatewayPrefs, message = '') {
+    setPrefs(next);
+    setNotice(message);
+    setSaveError(false);
+  }
+  function save() {
+    if (busy || !dirty) return;
+    try {
+      const next = { ...prefs, favorites: readPrefs().favorites };
+      writePrefs(next);
+      setApplied(next);
+      edit(next, 'Configurações salvas neste navegador.');
+    } catch {
+      setNotice('Falha ao salvar. Permita o armazenamento no navegador e tente novamente.');
+      setSaveError(true);
+    }
+  }
+  function leave() {
+    if (!dirty || window.confirm('Descartar alterações do gateway que ainda não foram salvas?')) close();
+  }
   const [tab, setTab] = useState<'overview' | 'routes' | 'settings' | 'usage'>('overview');
 
   const currentRoute = destination?.route?.replace(/^orbit:/, '');
@@ -279,7 +451,7 @@ export function GatewayPanel({ close, busy, requested, destination }: Props) {
   );
   const reload = () => refresh((n) => n + 1);
   return (
-    <Modal title="Central do gateway" close={close} workspace>
+    <Modal title="Central do gateway" close={leave} workspace>
       <div className="tool-layout gw-dashboard">
         <nav className="tool-nav" aria-label="Seções do gateway">
           <div className="tech-label">ORBIT GATEWAY</div>
@@ -353,8 +525,11 @@ export function GatewayPanel({ close, busy, requested, destination }: Props) {
             {health?.dailyUsed != null && health.dailyLimit != null && (
               <>
                 {' '}
-                {failure ? 'Último registro' : 'Hoje'} · {fmt(health.dailyUsed)} de{' '}
-                {fmt(health.dailyLimit)} solicitações. Renovação à meia-noite UTC.
+                Cota do Orbit {failure ? '(último registro)' : 'hoje'} · {fmt(health.dailyUsed)} de{' '}
+                {fmt(health.dailyLimit)} solicitações.{' '}
+                {health.dailyLimit === 0
+                  ? 'Envios pelo servidor desativados.'
+                  : 'Renovação à meia-noite UTC.'}
               </>
             )}
           </p>
@@ -490,88 +665,128 @@ export function GatewayPanel({ close, busy, requested, destination }: Props) {
             </>
           )}
           {tab === 'settings' && (
-            <section className="tool-section">
-              <h3>Configurações dos provedores</h3>
-              <div className="gw-provider-grid">
-                {providers.map((p) => (
-                  <label className="gw-tile" key={p}>
-                    <strong>{labels[p]}</strong>
+            <>
+              <div className="gw-settings">
+                <section className="gw-panel" aria-labelledby="gw-providers-title">
+                  <header>
+                    <h3 id="gw-providers-title">Provedores</h3>
                     <span>
-                      <input
-                        type="checkbox"
-                        checked={!prefs.disabled.includes(p)}
-                        disabled={busy}
-                        onChange={(e) =>
-                          setPrefs((old) => ({
-                            ...old,
-                            disabled: e.target.checked
-                              ? old.disabled.filter((x) => x !== p)
-                              : [...old.disabled, p],
-                          }))
-                        }
-                      />{' '}
-                      Ativo no Orbit
+                      {selected.length} de {providers.length} ativos
                     </span>
-                  </label>
-                ))}
+                  </header>
+                  <p>
+                    Escolha quais o Orbit pode usar. A ativação não configura chaves nem testa a conexão.
+                  </p>
+                  {(['groq', 'gemini', 'openrouter', 'puter'] as const).map((name) => (
+                    <ProviderSwitch
+                      key={name}
+                      name={name}
+                      health={health}
+                      prefs={prefs}
+                      disabled={busy}
+                      update={edit}
+                    />
+                  ))}
+                </section>
+                <section className="gw-panel gw-cloud" aria-labelledby="gw-cloud-title">
+                  <header>
+                    <h3 id="gw-cloud-title">
+                      <Cloud size={18} aria-hidden />
+                      Cloudflare Workers AI
+                    </h3>
+                    <span>Opcional</span>
+                  </header>
+                  <ProviderSwitch
+                    name="cloudflare"
+                    health={health}
+                    prefs={prefs}
+                    disabled={busy}
+                    update={edit}
+                  />
+                  <p>
+                    Requer conta e token no servidor, com o plano Workers Free confirmado pelo
+                    administrador.
+                  </p>
+                </section>
+                <section className="gw-panel gw-context" aria-labelledby="gw-context-title">
+                  <header>
+                    <h3 id="gw-context-title">
+                      <TextQuote size={18} aria-hidden />
+                      Contexto
+                    </h3>
+                  </header>
+                  <label htmlFor="gw-context">Orçamento por envio</label>
+                  <select
+                    id="gw-context"
+                    className="field"
+                    aria-describedby="gw-context-description"
+                    disabled={busy}
+                    value={prefs.contextBudget}
+                    onChange={(e) => edit({ ...prefs, contextBudget: Number(e.target.value) })}
+                  >
+                    {[0, 8000, 12000, 18000, 24000, 48000].map((n) => (
+                      <option key={n} value={n}>
+                        {contextLabel(n)}
+                      </option>
+                    ))}
+                  </select>
+                  <p id="gw-context-description">
+                    {prefs.contextBudget
+                      ? 'O limite é aproximado. O Orbit prioriza as instruções e mensagens recentes, sem apagar o histórico.'
+                      : 'O Orbit envia todo o histórico disponível. O modelo e o servidor podem limitar o tamanho da solicitação.'}
+                  </p>
+                </section>
               </div>
-              <label className="gw-check">
-                <input
-                  type="checkbox"
-                  checked={prefs.cloudflare}
-                  disabled={busy}
-                  onChange={(e) => setPrefs({ ...prefs, cloudflare: e.target.checked })}
-                />{' '}
-                Ativar rotas da Cloudflare (requer conta Workers Free configurada no servidor)
-              </label>
-              <label className="setting-label" htmlFor="gw-context">
-                Limite de contexto
-              </label>
-              <select
-                id="gw-context"
-                className="field"
-                disabled={busy}
-                value={prefs.contextBudget}
-                onChange={(e) => setPrefs({ ...prefs, contextBudget: Number(e.target.value) })}
-              >
-                {[0, 8000, 12000, 18000, 24000, 48000].map((n) => (
-                  <option key={n} value={n}>
-                    {n === 0 ? 'Histórico completo' : `${n.toLocaleString('pt-BR')} caracteres`}
-                  </option>
-                ))}
-              </select>
-              <p>
-                O Orbit mantém as instruções e as mensagens recentes. Mensagens mais antigas podem ficar
-                de fora do envio, mas continuam no histórico. O limite em caracteres é aproximado.
-              </p>
-              <div className="modal-controls">
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() => {
-                    try {
-                      writePrefs(prefs);
-                      setSaved('Configurações salvas.');
-                    } catch {
-                      setSaved('Não foi possível salvar as configurações.');
-                    }
-                  }}
-                >
-                  Salvar configurações
-                </button>
+              <div className="gw-config-actions">
+                <div className="gw-config-feedback" role="status">
+                  {busy ? (
+                    'Aguarde a resposta para editar.'
+                  ) : (
+                    <span className={saveError ? 'gw-save-error' : ''}>
+                      {notice ||
+                        (dirty ? 'Alterações por salvar' : 'Preferências desta conta neste navegador')}
+                    </span>
+                  )}
+                  {selected.length === 0 ? (
+                    <span className="gw-save-error">Os envios ficarão desativados.</span>
+                  ) : selected.length === 1 && selected[0] === 'puter' ? (
+                    <span>Só o Puter estará ativo. Escolha um modelo dele para enviar.</span>
+                  ) : null}
+                </div>
                 <button
                   className="secondary"
+                  type="button"
                   disabled={busy}
-                  onClick={() => setPrefs((old) => ({ ...defaultPrefs(), favorites: old.favorites }))}
+                  onClick={() => {
+                    const defaults = { ...defaultPrefs(), favorites: prefs.favorites };
+                    const changes =
+                      applied.contextBudget !== defaults.contextBudget ||
+                      providers.some((p) => enabled(defaults, p) !== enabled(applied, p));
+                    edit(
+                      defaults,
+                      changes ? 'Padrões restaurados. Salve para aplicar.' : 'Padrões já aplicados.',
+                    );
+                  }}
                 >
+                  <RotateCcw size={16} aria-hidden />
                   Restaurar padrões
                 </button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={save}
+                  disabled={busy}
+                  aria-disabled={!dirty || busy}
+                >
+                  <Check size={16} aria-hidden />
+                  Salvar configurações
+                </button>
               </div>
-              <p role="status">{saved}</p>
-            </section>
+            </>
           )}
           {tab === 'usage' && (
             <section className="tool-section">
+              {health?.dailyProviders && <DailyUsage health={health} />}
               {health?.canViewKeyUsage === true && (
                 <>
                   <h3>Uso da chave do OpenRouter</h3>
@@ -597,8 +812,8 @@ export function GatewayPanel({ close, busy, requested, destination }: Props) {
             </section>
           )}
           <footer className="tool-note">
-            Cada provedor define suas cotas. Mesmo em modos gratuitos, pode haver cobranças conforme o
-            plano contratado.
+            Cada provedor tem cotas próprias, separadas das do Orbit. Mesmo nos modos gratuitos, o uso
+            pode gerar cobranças conforme o plano.
           </footer>
         </section>
       </div>

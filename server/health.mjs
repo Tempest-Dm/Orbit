@@ -5,11 +5,18 @@ const numberHeader = (h, k) => {
     ? Number(v)
     : null;
 };
+// Only accept duration syntax, never reflect arbitrary upstream header values.
+function resetDuration(value) {
+  return value && value.length <= 32 && /^(?:[0-9]+(?:[.][0-9]+)?(?:ms|[smhd]))+$/.test(value)
+    ? value
+    : null;
+}
 const retryMs = (h, now) => {
   const v = h?.get('retry-after');
   if (!v) return 0;
   const n = Number(v);
-  return Number.isFinite(n) ? Math.max(0, n * 1000) : Math.max(0, Date.parse(v) - now) || 0;
+  const milliseconds = Number.isFinite(n) ? n * 1000 : Date.parse(v) - now;
+  return Math.min(86_400_000, Math.max(0, milliseconds || 0));
 };
 export function createHealth(keys, limits = {}, now = Date.now) {
   const routes = new Map(),
@@ -42,11 +49,16 @@ export function createHealth(keys, limits = {}, now = Date.now) {
     if (until > now())
       return {
         status: 429,
+        code: 'PROVIDER_COOLDOWN',
         message: `Circuit open for ${provider}/${route}; retry after ${new Date(until).toISOString()}.`,
       };
     const cap = limits[provider];
     if (Number.isInteger(cap) && cap > 0 && p.attempts >= cap)
-      return { status: 429, message: `Local session request limit reached for ${provider}.` };
+      return {
+        status: 429,
+        code: 'PROVIDER_SESSION_LIMIT',
+        message: `Local session request limit reached for ${provider}.`,
+      };
     return null;
   }
   function begin(provider, route, chars) {
@@ -65,8 +77,8 @@ export function createHealth(keys, limits = {}, now = Date.now) {
       remainingTokens: numberHeader(h, 'x-ratelimit-remaining-tokens'),
       limitRequests: numberHeader(h, 'x-ratelimit-limit-requests'),
       limitTokens: numberHeader(h, 'x-ratelimit-limit-tokens'),
-      resetRequests: h?.get('x-ratelimit-reset-requests')?.slice(0, 80) ?? null,
-      resetTokens: h?.get('x-ratelimit-reset-tokens')?.slice(0, 80) ?? null,
+      resetRequests: resetDuration(h?.get('x-ratelimit-reset-requests')),
+      resetTokens: resetDuration(h?.get('x-ratelimit-reset-tokens')),
       observedAt: now(),
     };
     if (
@@ -82,7 +94,7 @@ export function createHealth(keys, limits = {}, now = Date.now) {
     const p = get(providers, run.provider),
       r = get(routes, run.route);
     for (const x of [p, r]) {
-      x.lastStatus = status;
+      if (!canceled) x.lastStatus = status;
       x.lastAt = now();
       x.latencyTotal += Math.max(0, now() - run.start);
       x.latencySamples++;
@@ -97,8 +109,8 @@ export function createHealth(keys, limits = {}, now = Date.now) {
       }
       if (
         usage &&
-        Number.isFinite(usage.prompt_tokens) &&
-        Number.isFinite(usage.completion_tokens) &&
+        Number.isSafeInteger(usage.prompt_tokens) &&
+        Number.isSafeInteger(usage.completion_tokens) &&
         usage.prompt_tokens >= 0 &&
         usage.completion_tokens >= 0
       ) {
@@ -113,7 +125,15 @@ export function createHealth(keys, limits = {}, now = Date.now) {
     else if (status === 429) r.blockedUntil = now() + Math.max(30000, retryMs(h, now()));
     else if (status >= 500 && r.consecutive >= 2) r.blockedUntil = now() + 60000;
   }
-  function snapshot() {
+  function capacity(provider) {
+    const x = get(providers, provider);
+    const cap = limits[provider];
+    return {
+      limited: Number.isInteger(cap) && cap > 0 && x.attempts >= cap,
+      blockedUntil: x.blockedUntil,
+    };
+  }
+  function snapshot(shared = null) {
     const clean = (x) => ({
       ...x,
       averageMs: x.latencySamples ? Math.round(x.latencyTotal / x.latencySamples) : null,
@@ -122,17 +142,37 @@ export function createHealth(keys, limits = {}, now = Date.now) {
       scope: 'server-session',
       now: now(),
       providers: Object.fromEntries(
-        ['openrouter', 'groq', 'gemini', 'cloudflare'].map((p) => [
-          p,
-          {
-            ...clean(get(providers, p)),
-            configured: !!keys?.[p]?.trim(),
-            sessionLimit: limits[p] ?? null,
-          },
-        ]),
+        ['openrouter', 'groq', 'gemini', 'cloudflare'].map((p) => {
+          const x = get(providers, p);
+          // Personal views share credentials and circuit breakers but never expose
+          // another account's attempts, last response or observed quota headers.
+          const traffic = (shared?.capacity ?? capacity)(p);
+          const configured = !!keys?.[p]?.trim();
+          const availability = !configured
+            ? 'not-configured'
+            : traffic.limited
+              ? 'limited'
+              : traffic.blockedUntil > now()
+                ? 'cooldown'
+                : x.lastStatus === 200
+                  ? 'observed'
+                  : x.lastStatus
+                    ? 'error'
+                    : 'unknown';
+          return [
+            p,
+            {
+              ...clean(x),
+              configured,
+              availability,
+              blockedUntil: traffic.blockedUntil,
+              sessionLimit: limits[p] ?? null,
+            },
+          ];
+        }),
       ),
       routes: Object.fromEntries([...routes].map(([k, v]) => [k, clean(v)])),
     };
   }
-  return { check, begin, headers, finish, snapshot };
+  return { check, begin, headers, finish, snapshot, capacity };
 }

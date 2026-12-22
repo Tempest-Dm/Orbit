@@ -1,4 +1,4 @@
-import { createRegistry, OPEN_PREFIX } from './registry.mjs';
+import { createRegistry, OPEN_PREFIX, readProviderJson } from './registry.mjs';
 import { createHealth } from './health.mjs';
 const ROUTES = Object.freeze({
   'openrouter-free': {
@@ -38,27 +38,42 @@ const ROUTES = Object.freeze({
 const MAX_BYTES = 512 * 1024;
 const validAccount = (id) => /^[a-f0-9]{32}$/i.test(id ?? '');
 
-function json(res, status, body) {
+const errorCodes = {
+  400: 'INVALID_REQUEST',
+  401: 'SESSION_EXPIRED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  405: 'METHOD_NOT_ALLOWED',
+  413: 'PAYLOAD_TOO_LARGE',
+  429: 'ORBIT_RATE_LIMIT',
+  502: 'PROVIDER_ERROR',
+  503: 'PROVIDER_UNAVAILABLE',
+  504: 'PROVIDER_TIMEOUT',
+};
+
+function json(res, status, body, code = errorCodes[status] ?? 'GATEWAY_ERROR') {
   if (res.destroyed || res.headersSent) return;
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
-  res.end(JSON.stringify(typeof body === 'string' ? { error: body } : body));
+  res.end(JSON.stringify(typeof body === 'string' ? { error: body, code } : body));
 }
 
-async function keyUsage(key, fetcher, res) {
+async function keyUsage(key, fetcher, res, validSession) {
   if (!key?.trim()) return json(res, 503, 'OpenRouter não configurado.');
   try {
     const response = await fetcher('https://openrouter.ai/api/v1/key', {
       headers: { Authorization: 'Bearer ' + key.trim() },
       signal: AbortSignal.timeout(8000),
+      redirect: 'error',
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       return json(res, 502, 'Uso da chave indisponível (HTTP ' + response.status + ').');
     }
-    const data = (await response.json()).data ?? {};
+    const data = (await readProviderJson(response, 64 * 1024)).data ?? {};
+    if (!validSession()) return json(res, 401, 'Sua sessão mudou ou expirou. Entre novamente.');
     const num = (k) => (Number.isFinite(data[k]) ? data[k] : null);
     return json(res, 200, {
       usage: num('usage'),
@@ -80,6 +95,8 @@ async function streamResponse(body, res, signal) {
   let buffer = '',
     complete = false,
     failed = false,
+    contentSeen = false,
+    received = 0,
     usage;
   const decoder = new TextDecoder();
   function consume(line) {
@@ -100,11 +117,14 @@ async function streamResponse(body, res, signal) {
     }
     const content = choice?.delta?.content;
     if (typeof content !== 'string' || !content) return '';
+    if (content.trim()) contentSeen = true;
     return 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n';
   }
 
   for await (const chunk of body) {
     if (signal.aborted) break;
+    received += chunk.byteLength;
+    if (received > 8 * 1024 * 1024) throw new Error('Resposta excessiva.');
     buffer += decoder.decode(chunk, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop() || '';
@@ -130,7 +150,7 @@ async function streamResponse(body, res, signal) {
     const last = consume(buffer + decoder.decode());
     if (last) res.write(last);
   }
-  return { ok: complete && !failed, usage };
+  return { ok: complete && contentSeen && !failed, usage };
 }
 
 async function readChat(req, res) {
@@ -149,6 +169,9 @@ async function readChat(req, res) {
   } catch {
     return json(res, 400, 'JSON inválido.');
   }
+  // Version 2.2 accepts text only. Unsupported requests never reach a provider.
+  if (body?.tools !== undefined || body?.tool_choice !== undefined || body?.attachments !== undefined)
+    return json(res, 400, 'O gateway aceita apenas conversas de texto.', 'TEXT_ONLY');
   const messages = body?.messages;
   if (
     !Array.isArray(messages) ||
@@ -166,10 +189,52 @@ async function readChat(req, res) {
   return body;
 }
 
+// One adapter for the allowlisted OpenAI-compatible text endpoints. A future
+// adapter must explicitly opt in to other content types and handle their events.
+export function textRequest(route, messages) {
+  return {
+    model: route.model,
+    messages: messages.map(({ role, content }) => ({ role, content })),
+    stream: true,
+    ...(route.key === 'groq' ? { max_completion_tokens: 2048 } : { max_tokens: 2048 }),
+    ...(route.key === 'groq' && route.model.startsWith('openai/gpt-oss')
+      ? { reasoning_effort: 'low' }
+      : {}),
+    ...(route.key === 'gemini' ? { reasoning_effort: 'minimal' } : {}),
+  };
+}
+
+const defaultControls = Object.freeze({
+  userRpm: 30,
+  serverRpm: 300,
+  userConcurrency: 2,
+  serverConcurrency: 20,
+});
+
+function createRateGate() {
+  const counts = new Map();
+  let window = 0,
+    accepted = 0;
+  return (id, controls) => {
+    const minute = Math.floor(Date.now() / 60_000);
+    if (window !== minute) {
+      window = minute;
+      counts.clear();
+      accepted = 0;
+    }
+    const used = counts.get(id) ?? 0;
+    if (used >= controls.userRpm || accepted >= controls.serverRpm) return false;
+    counts.set(id, used + 1);
+    accepted++;
+    return true;
+  };
+}
+
 // The public server always calls this after checking the session in api.mjs.
 export function createGateway(keys, fetcher = globalThis.fetch, limits = {}) {
   let active = 0;
   const activeByUser = new Map();
+  const allow = createRateGate();
   const registry = createRegistry(keys, fetcher);
   const configured = {
     ...keys,
@@ -193,44 +258,77 @@ export function createGateway(keys, fetcher = globalThis.fetch, limits = {}) {
     const path = req.url?.split('?')[0];
     if (!access?.id) return json(res, 401, 'Entre no Orbit para continuar.');
     const { id, admin, usage } = access;
+    const controls = usage?.controls ?? defaultControls;
+    const validSession = () => !access.current || access.current(req)?.id === id;
+    const expired = () => json(res, 401, 'Sua sessão mudou ou expirou. Entre novamente.');
     if (req.method !== 'POST') return json(res, 405, 'Use POST nesta rota.');
     if (path === '/api/orbit/key-usage') {
       if (!admin) return json(res, 403, 'O uso da chave é restrito ao administrador.');
-      return keyUsage(keys.openrouter, fetcher, res);
+      return keyUsage(keys.openrouter, fetcher, res, validSession);
     }
     if (path === '/api/orbit/health') {
-      const stats = admin ? health.snapshot() : userStats(id).snapshot();
+      const stats = admin ? health.snapshot() : userStats(id).snapshot(health);
       return json(res, 200, {
         ...stats,
         scope: admin ? 'server-session' : 'user-session',
         canViewKeyUsage: admin,
+        activeRequests: activeByUser.get(id) ?? 0,
+        concurrencyLimit: Math.min(controls.userConcurrency, controls.serverConcurrency),
         ...usage?.snapshot(id),
       });
     }
     if (path === '/api/orbit/models') {
       const providers = await registry.list(false);
+      if (!validSession()) return expired();
       return json(res, 200, { providers });
     }
     if (path !== '/api/orbit/chat') return json(res, 404, 'Rota desconhecida.');
-    if ((activeByUser.get(id) ?? 0) >= 2)
-      return json(res, 429, 'Já há duas respostas em andamento para esta conta.');
-    if (active >= 20) return json(res, 429, 'O servidor está ocupado. Tente novamente em instantes.');
+    if (!allow(id, controls)) {
+      res.setHeader('Retry-After', Math.ceil((60_000 - (Date.now() % 60_000)) / 1000));
+      return json(res, 429, 'Limite de solicitações do Orbit. Aguarde um minuto.', 'ORBIT_RATE_LIMIT');
+    }
+    if ((activeByUser.get(id) ?? 0) >= controls.userConcurrency)
+      return json(res, 429, 'Limite de respostas simultâneas da conta atingido.', 'ORBIT_CONCURRENCY');
+    if (active >= controls.serverConcurrency)
+      return json(
+        res,
+        429,
+        'O servidor está ocupado. Tente novamente em instantes.',
+        'ORBIT_CONCURRENCY',
+      );
 
     active++;
     activeByUser.set(id, (activeByUser.get(id) ?? 0) + 1);
     const controller = new AbortController();
+    let timedOut = false,
+      revoked = false,
+      reservation,
+      heartbeat;
     const stop = () => controller.abort();
     res.once('close', stop);
-    const timer = setTimeout(stop, 120_000);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, 120_000);
     const runs = [];
     const finish = (status, headers, tokens) => {
+      if (!runs.length || runs[0][1].done) return;
+      const canceled = controller.signal.aborted && !timedOut;
       for (const [stats, run] of runs) {
-        if (!run.done) stats.finish(run, status, headers, tokens, controller.signal.aborted);
+        stats.finish(run, status, headers, tokens, canceled);
+      }
+      try {
+        reservation?.finish(status, canceled, performance.now() - startedAt);
+      } catch {
+        // A failed telemetry write must not interrupt the response or leak data.
+        console.error('[Orbit] Falha ao registrar a conclusão de uma solicitação.');
       }
     };
+    let startedAt;
     try {
       const input = await readChat(req, res);
       if (!input) return;
+      if (!validSession()) return expired();
       const { messages } = input;
       const routeId = input.route ?? 'openrouter-free';
       if (typeof routeId !== 'string') return json(res, 400, 'Rota inválida.');
@@ -250,14 +348,54 @@ export function createGateway(keys, fetcher = globalThis.fetch, limits = {}) {
           : route.url;
 
       if (controller.signal.aborted) return json(res, 504, 'Tempo de solicitação esgotado.');
-      if (access.current && access.current(req)?.id !== id)
-        return json(res, 401, 'Sua sessão mudou ou expirou. Entre novamente.');
+      if (!validSession()) return expired();
       const blocked = health.check(route.key, routeId);
       if (blocked)
-        return json(res, blocked.status, 'Provedor temporariamente indisponível. Tente outra rota.');
-      if (usage && !usage.reserve(id))
-        return json(res, 429, 'Limite diário da conta atingido. A cota é renovada à meia-noite UTC.');
-
+        return json(
+          res,
+          blocked.status,
+          blocked.code === 'PROVIDER_SESSION_LIMIT'
+            ? 'O limite interno do Orbit para esse provedor foi atingido.'
+            : 'Provedor temporariamente indisponível. Tente outra rota.',
+          blocked.code,
+        );
+      if (usage) {
+        try {
+          reservation = usage.reserve(id, route.key);
+        } catch {
+          return json(
+            res,
+            503,
+            'Não foi possível consultar a cota. Tente novamente.',
+            'ORBIT_LIMIT_UNAVAILABLE',
+          );
+        }
+        if (reservation.code === 'SESSION_EXPIRED') return expired();
+        if (reservation.code) {
+          const server = reservation.code === 'ORBIT_SERVER_DAILY_LIMIT';
+          return json(
+            res,
+            429,
+            server
+              ? 'Limite diário do servidor Orbit atingido. Renovação à meia-noite UTC.'
+              : 'Limite diário da conta no Orbit atingido. Renovação à meia-noite UTC.',
+            reservation.code,
+          );
+        }
+      }
+      if (access.current) {
+        // Session revocation also stops long-running upstream requests.
+        heartbeat = setInterval(() => {
+          try {
+            if (validSession()) return;
+          } catch {
+            /* unavailable session store */
+          }
+          revoked = true;
+          stop();
+        }, 3000);
+      }
+      startedAt = performance.now();
       const chars = messages.reduce((n, m) => n + m.content.length, 0);
       runs.push([health, health.begin(route.key, routeId, chars)]);
       if (!admin) {
@@ -272,18 +410,16 @@ export function createGateway(keys, fetcher = globalThis.fetch, limits = {}) {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
         },
-        body: JSON.stringify({
-          model: route.model,
-          messages: messages.map(({ role, content }) => ({ role, content })),
-          stream: true,
-          ...(route.key === 'groq' ? { max_completion_tokens: 2048 } : { max_tokens: 2048 }),
-          ...(route.key === 'groq' && route.model.startsWith('openai/gpt-oss')
-            ? { reasoning_effort: 'low' }
-            : {}),
-          ...(route.key === 'gemini' ? { reasoning_effort: 'minimal' } : {}),
-        }),
+        body: JSON.stringify(textRequest(route, messages)),
+        redirect: 'error',
         signal: controller.signal,
       });
+      if (!validSession()) {
+        revoked = true;
+        stop();
+        await response.body?.cancel().catch(() => {});
+        return expired();
+      }
       health.headers(runs[0][1], response.headers);
       if (!response.ok) {
         const status = response.status;
@@ -294,6 +430,7 @@ export function createGateway(keys, fetcher = globalThis.fetch, limits = {}) {
           res,
           status !== 401 && status >= 400 && status < 600 ? status : 502,
           route.name + ' retornou HTTP ' + status + '. Tente outra rota ou consulte o administrador.',
+          status === 429 ? 'PROVIDER_RATE_LIMIT' : 'PROVIDER_ERROR',
         );
       }
       if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -315,16 +452,15 @@ export function createGateway(keys, fetcher = globalThis.fetch, limits = {}) {
         else res.end();
       }
     } catch {
-      if (res.headersSent) res.destroy();
-      else
-        json(
-          res,
-          controller.signal.aborted ? 504 : 502,
-          'Conexão com o provedor indisponível ou interrompida.',
-        );
+      finish(timedOut ? 504 : 502);
+      if (res.headersSent) {
+        if (!res.destroyed) res.end('data: {"error":true}\n\n');
+      } else if (revoked) expired();
+      else json(res, timedOut ? 504 : 502, 'Conexão com o provedor indisponível ou interrompida.');
     } finally {
-      finish(502);
+      finish(timedOut ? 504 : 502);
       clearTimeout(timer);
+      clearInterval(heartbeat);
       res.off('close', stop);
       active--;
       const remaining = activeByUser.get(id) - 1;

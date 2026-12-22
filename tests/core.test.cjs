@@ -287,6 +287,24 @@ const out = mkdtempSync(join(tmpdir(), 'orbit-core-'));
     assert.ok(plan(FREE_MODE, [], { ...defaultPrefs(), cloudflare: true }).includes(CF_GLM));
     assert.equal(allowed('gpt-5', { ...defaultPrefs(), disabled: ['puter'] }), false);
     assert.deepEqual(parsePrefs({ disabled: ['groq', 'bogus'], contextBudget: -3 }).disabled, ['groq']);
+    for (const mode of [MULTI, SMART]) {
+      let requests = 0;
+      global.fetch = async () => {
+        requests++;
+        return Response.json({ error: 'Cota interna', code: 'ORBIT_DAILY_LIMIT' }, { status: 429 });
+      };
+      await assert.rejects(
+        streamGateway(
+          contextFor(chat, ''),
+          mode,
+          new AbortController().signal,
+          () => {},
+          () => {},
+        ),
+        (err) => err.code === 'ORBIT_DAILY_LIMIT',
+      );
+      assert.equal(requests, 1);
+    }
     let smartAttempts = 0;
     global.fetch = async () => {
       smartAttempts++;

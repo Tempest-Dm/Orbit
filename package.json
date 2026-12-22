@@ -1,6 +1,6 @@
 {
   "name": "orbit-ai-workspace",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test:core": "node tests/core.test.cjs && node tests/gateway.test.mjs && node tests/registry.test.mjs && node tests/advanced.test.mjs && node tests/appearance.test.cjs",
     "start": "node --env-file-if-exists=.env.local server/start.mjs",
-    "test": "npm run typecheck && npm run test:core && node --test tests/accounts.test.mjs tests/auth-mail.test.mjs"
+    "test": "npm run typecheck && npm run test:core && node --test --test-concurrency=2 tests/accounts.test.mjs tests/auth-mail.test.mjs tests/migrations.test.mjs tests/security.test.mjs tests/storage.test.mjs tests/admin.test.mjs tests/usage.test.mjs tests/sync.test.mjs tests/isolation.test.mjs"
   },
   "engines": {
     "node": ">=24.12.0"

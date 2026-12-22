@@ -14,6 +14,8 @@ import {
   Network,
   Orbit,
   Columns2,
+  FolderOpen,
+  ShieldCheck,
   Layers,
   Command,
 } from 'lucide-react';
@@ -114,6 +116,16 @@ export function Sidebar({
             <Columns2 />
             Comparar modelos
           </button>
+          <button onClick={() => open('files')}>
+            <FolderOpen />
+            Meus arquivos
+          </button>
+          {(user.role === 'admin' || user.role === 'owner') && (
+            <button className="admin-link" onClick={() => open('admin')}>
+              <ShieldCheck />
+              Admin Center
+            </button>
+          )}
           <button aria-expanded={expanded} onClick={() => toggle(!expanded)}>
             <PanelsTopLeft />
             Ferramentas

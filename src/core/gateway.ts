@@ -32,6 +32,12 @@ export function routeForTarget(target: string) {
   if (target.startsWith('orbit:openrouter-model:')) return target.slice(6);
   return 'puter';
 }
+// Account and server controls apply to every model. Retrying on a different
+// provider cannot resolve them and would multiply requests while throttled.
+function isLocalBlock(error: unknown) {
+  const e = error as { code?: unknown; status?: unknown } | null;
+  return e?.status === 401 || (typeof e?.code === 'string' && e.code.startsWith('ORBIT_'));
+}
 export function canFallback(error: unknown): boolean {
   // Explicit payment / rate-limit failures only; never silently retry unknown errors.
   const e = error as {
@@ -40,6 +46,7 @@ export function canFallback(error: unknown): boolean {
     code?: unknown;
     error?: { code?: unknown; status?: unknown; message?: unknown };
   } | null;
+  if (isLocalBlock(e)) return false;
   return /(?:\b402\b|\b429\b|insufficient[_ -]funds|payment required|rate[_ -]limit|quota exceeded)/i.test(
     [
       errorText(error),
@@ -109,12 +116,14 @@ export async function streamLocal(
   if (!response.ok) {
     if (response.status === 401 && gatewayHeaders()['X-Orbit-User'])
       window.dispatchEvent(new Event('orbit-expired'));
+    let code: string | undefined;
     let message = `Gateway HTTP ${response.status}`;
     try {
       const data = await response.json();
       if (typeof data.error === 'string') message = data.error;
+      if (typeof data.code === 'string') code = data.code;
     } catch {}
-    throw Object.assign(new Error(message), { status: response.status });
+    throw Object.assign(new Error(message), { status: response.status, code });
   }
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream'))
     throw new Error('Servidor de IA indisponível.');
@@ -186,10 +195,9 @@ export async function streamGateway(
           routes[target],
         );
       } catch (e) {
-        if (signal.aborted || emitted) throw e;
+        if (signal.aborted || emitted || isLocalBlock(e)) throw e;
         const status = (e as { status?: number })?.status;
-        if (!canFallback(e) && !(status && [401, 403, 404, 500, 502, 503, 504].includes(status)))
-          throw e;
+        if (!canFallback(e) && !(status && [403, 404, 500, 502, 503, 504].includes(status))) throw e;
         errors.push(errorText(e));
       }
     }
@@ -225,7 +233,7 @@ export async function streamGateway(
           routes[target],
         );
       } catch (e) {
-        if (signal.aborted || emitted) throw e;
+        if (signal.aborted || emitted || isLocalBlock(e)) throw e;
         const status = (e as { status?: number })?.status;
         // Only explicit quota/payment or missing local configuration.
         if (

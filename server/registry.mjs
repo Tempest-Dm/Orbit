@@ -1,5 +1,6 @@
 // Local registry. Provider discovery never grants arbitrary paid model access.
 const TTL = 5 * 60 * 1000;
+const ERROR_TTL = 15_000;
 export const OPEN_PREFIX = 'openrouter-model:';
 const fixed = {
   groq: {
@@ -36,16 +37,28 @@ const entry = (provider, id, name, route, context, pricing) => ({
   contextLength: positiveInt(context),
   pricing,
 });
+// Reject oversized provider responses after decompression as well.
+export async function readProviderJson(response, maxBytes) {
+  if (!response.body) throw new Error('Empty response');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > maxBytes) throw new Error('Response too large');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
 export function createRegistry(keys, fetcher = globalThis.fetch, now = Date.now) {
   const cache = new Map(),
     pending = new Map();
   async function request(url, headers) {
-    const r = await fetcher(url, { headers, signal: AbortSignal.timeout(10000) });
+    const r = await fetcher(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
     if (!r.ok) {
       await r.body?.cancel().catch(() => {});
       throw new Error('HTTP ' + r.status);
     }
-    return r.json();
+    return readProviderJson(r, 8 * 1024 * 1024);
   }
   async function discover(provider) {
     const key = keys?.[provider]?.trim();
@@ -99,6 +112,7 @@ export function createRegistry(keys, fetcher = globalThis.fetch, now = Date.now)
             ),
           );
         }
+        if (data.nextPageToken?.length > 4096) throw new Error('Invalid page token');
         page = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
         pages++;
       } while (page && pages < 10);
@@ -108,7 +122,8 @@ export function createRegistry(keys, fetcher = globalThis.fetch, now = Date.now)
   }
   async function get(provider, force = false) {
     const old = cache.get(provider);
-    if (!force && old && now() - old.at < TTL) return old.value;
+    if (!force && old && now() - old.at < (old.value.status === 'error' ? ERROR_TTL : TTL))
+      return old.value;
     if (pending.has(provider)) return pending.get(provider);
     const job = (async () => {
       try {
@@ -116,13 +131,15 @@ export function createRegistry(keys, fetcher = globalThis.fetch, now = Date.now)
         cache.set(provider, { at: now(), value });
         return value;
       } catch (e) {
-        return {
+        const value = {
           provider,
           status: 'error',
           models: [],
           message:
             e instanceof Error && /^HTTP \d+$/.test(e.message) ? e.message : 'Catalog unavailable',
         };
+        cache.set(provider, { at: now(), value });
+        return value;
       } finally {
         pending.delete(provider);
       }

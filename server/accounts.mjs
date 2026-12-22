@@ -1,5 +1,8 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { transaction as atomic } from './database.mjs';
+import { readJson, HttpError as RequestError, reply } from './http.mjs';
+import { roleOf, limitsFor } from './policy.mjs';
 import { createMailer } from './mail.mjs';
 
 const MINUTE = 60_000;
@@ -20,36 +23,14 @@ const actions = new Set([
   'logout',
   'profile',
   'password',
+  'sessions',
+  'revoke',
+  'export',
+  'delete',
 ]);
-
-class RequestError extends Error {
-  constructor(status, message, code) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
 
 function valid(condition, message) {
   if (!condition) throw new RequestError(400, message);
-}
-
-async function readBody(req, maxSize) {
-  const oversized = new RequestError(413, 'Dados muito grandes.');
-  if (Number(req.headers['content-length']) > maxSize) throw oversized;
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
-    if (size > maxSize) throw oversized;
-    chunks.push(chunk);
-  }
-  let body;
-  try {
-    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {}
-  valid(body && typeof body === 'object' && !Array.isArray(body), 'Envie os dados como JSON.');
-  return body;
 }
 
 function readEmail(input) {
@@ -138,10 +119,6 @@ async function matches(password, stored) {
   );
 }
 
-function publicUser({ id, name, email, avatar }) {
-  return { id, name, email, avatar };
-}
-
 export function createAccounts({ db, env = {}, dev = false, sendMail }) {
   const base = new URL(env.ORBIT_PUBLIC_URL || (dev ? 'http://127.0.0.1:5500' : ''));
   const secure = base.protocol === 'https:';
@@ -152,44 +129,30 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
   const cookie = (value, seconds) =>
     `${cookieName}=${value}; Path=/; Max-Age=${seconds}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
-      avatar TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL,
-      verified INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS auth_sessions (
-      hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS sessions_user ON auth_sessions(user_id);
-    CREATE INDEX IF NOT EXISTS sessions_expiry ON auth_sessions(expires);
-    CREATE TABLE IF NOT EXISTS auth_tokens (
-      hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      kind TEXT NOT NULL, expires INTEGER NOT NULL, UNIQUE (user_id, kind)
-    );
-    CREATE TABLE IF NOT EXISTS auth_limits (
-      scope TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS limits_expiry ON auth_limits(expires);
+  const transaction = (fn) => atomic(db, fn);
+  function publicUser(row) {
+    const { id, name, email, avatar } = row;
+    const role = roleOf(row, env);
+    // Preserve the original shape for normal accounts.
+    return role === 'user' ? { id, name, email, avatar } : { id, name, email, avatar, role };
+  }
+  const insertEvent = db.prepare('INSERT INTO security_events(user_id,action,created) VALUES (?,?,?)');
+  const pruneEvents = db.prepare(`
+    DELETE FROM security_events WHERE user_id=? AND id IN (
+      SELECT id FROM security_events WHERE user_id=? ORDER BY created DESC,id DESC LIMIT -1 OFFSET 100
+    )
   `);
-
-  // All writes in a transaction are synchronous. Never hold a database lock across await.
-  function transaction(fn) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = fn();
-      db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+  function record(userId, action) {
+    // Event codes only. Never store a submitted field, cookie, IP, hash or token.
+    insertEvent.run(userId, action, Date.now());
+    pruneEvents.run(userId, userId);
   }
 
   const userByEmail = db.prepare('SELECT * FROM users WHERE email = ?');
-  const sessionQuery = db.prepare(`SELECT u.id,u.name,u.email,u.avatar FROM users u
-    JOIN auth_sessions s ON u.id=s.user_id WHERE s.hash=? AND s.expires>? AND u.verified=1`);
+  const sessionQuery =
+    db.prepare(`SELECT u.id,u.name,u.email,u.avatar,u.role,u.verified,u.suspended,s.last_seen FROM users u
+    JOIN auth_sessions s ON u.id=s.user_id WHERE s.hash=? AND s.expires>? AND u.verified=1 AND u.suspended=0`);
+  const touch = db.prepare('UPDATE auth_sessions SET last_seen = ? WHERE hash = ? AND last_seen < ?');
   const limitQuery = db.prepare(`INSERT INTO auth_limits (scope,attempts,expires) VALUES (?,1,?)
     ON CONFLICT(scope) DO UPDATE SET
       attempts=CASE WHEN expires<=? THEN 1 ELSE attempts+1 END,
@@ -204,7 +167,7 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
       db.prepare('DELETE FROM auth_tokens WHERE expires<=?').run(now);
       db.prepare('DELETE FROM auth_limits WHERE expires<=?').run(now);
       db.prepare(
-        `DELETE FROM users WHERE verified=0 AND created<=? AND NOT EXISTS
+        `DELETE FROM users WHERE verified=0 AND suspended=0 AND created<=? AND NOT EXISTS
         (SELECT 1 FROM auth_tokens WHERE user_id=users.id)`,
       ).run(now - 7 * DAY);
       nextCleanup = now + 5 * MINUTE;
@@ -229,12 +192,18 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
 
   function current(req) {
     const hash = sessionHash(req);
-    return hash ? (sessionQuery.get(hash, Date.now()) ?? null) : null;
+    if (!hash) return null;
+    const now = Date.now();
+    const row = sessionQuery.get(hash, now);
+    if (!row) return null;
+    if (row.last_seen < now - MINUTE) touch.run(now, hash, now - MINUTE);
+    return publicUser(row);
   }
 
   function requireUser(req) {
     const user = current(req);
-    if (!user) throw new RequestError(401, 'Entre na sua conta para continuar.');
+    if (!user || user.id !== req.headers['x-orbit-user'])
+      throw new RequestError(401, 'Entre na sua conta para continuar.');
     return user;
   }
 
@@ -255,7 +224,9 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
     if (typeof token !== 'string' || !TOKEN.test(token))
       throw new RequestError(400, error, 'INVALID_LINK');
     const row = db
-      .prepare('SELECT user_id FROM auth_tokens WHERE hash=? AND kind=? AND expires>?')
+      .prepare(
+        'SELECT t.user_id FROM auth_tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=? AND t.kind=? AND t.expires>? AND u.suspended=0',
+      )
       .get(digest(token), kind, Date.now());
     if (!row) throw new RequestError(400, error, 'INVALID_LINK');
     return row.user_id;
@@ -278,7 +249,7 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
     // The account-specific quota must not reveal prior recovery requests.
     if (!withinLimit('reset:' + email, 5)) return;
     const user = userByEmail.get(email);
-    if (user?.verified) await deliver(issueLink(user, 'reset'));
+    if (user?.verified && !user.suspended) await deliver(issueLink(user, 'reset'));
   }
 
   async function requestMail(action, ip, data) {
@@ -298,7 +269,7 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
       const hash = await hashPassword(readPassword(data.password));
       letter = transaction(() => {
         const existing = userByEmail.get(email);
-        if (existing?.verified) return;
+        if (existing?.verified || existing?.suspended) return;
         // A new registration replaces pending credentials and invalidates their old link together.
         const id = existing?.id ?? randomUUID();
         db.prepare(
@@ -310,7 +281,7 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
       });
     } else {
       const user = userByEmail.get(email);
-      if (user && !user.verified) letter = issueLink(user, 'verify');
+      if (user && !user.verified && !user.suspended) letter = issueLink(user, 'verify');
     }
     if (!letter) return;
     // In production, the response cannot disclose whether an address exists via
@@ -336,19 +307,133 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
       const live = userByEmail.get(email);
       if (!matched || !live || live.password_hash !== stored)
         throw new RequestError(401, 'E-mail ou senha incorretos.');
+      if (live.suspended)
+        throw new RequestError(
+          403,
+          'Conta suspensa. Entre em contato com a administração do Orbit.',
+          'SUSPENDED',
+        );
       if (!live.verified)
         throw new RequestError(403, 'Confirme seu e-mail antes de entrar.', 'UNVERIFIED');
       db.prepare('DELETE FROM auth_sessions WHERE hash=?').run(sessionHash(req));
-      db.prepare('INSERT INTO auth_sessions (hash,user_id,expires) VALUES (?,?,?)').run(
-        digest(token),
-        live.id,
-        Date.now() + SESSION_TTL,
-      );
+      const now = Date.now();
+      db.prepare(
+        'INSERT INTO auth_sessions (hash,user_id,expires,id,created,last_seen) VALUES (?,?,?,?,?,?)',
+      ).run(digest(token), live.id, now + SESSION_TTL, randomUUID(), now, now);
+      record(live.id, 'session.started');
       db.prepare('DELETE FROM auth_limits WHERE scope=?').run(digest('login:' + email));
       return publicUser(live);
     });
     res.setHeader('Set-Cookie', cookie(token, SESSION_TTL / 1000));
     return { user };
+  }
+
+  const listSessions = db.prepare(`
+    SELECT id, created, last_seen AS lastSeen, expires, hash = ? AS current
+    FROM auth_sessions WHERE user_id = ? AND expires > ?
+    ORDER BY current DESC, last_seen DESC, created DESC`);
+  const listEvents = db.prepare(
+    'SELECT action,created FROM security_events WHERE user_id=? ORDER BY created DESC,id DESC LIMIT ?',
+  );
+  function overview(req, userId, count = 10) {
+    return {
+      sessions: listSessions
+        .all(sessionHash(req), userId, Date.now())
+        .map((row) => ({ ...row, current: !!row.current })),
+      events: listEvents.all(userId, count),
+    };
+  }
+
+  function endSessions(req, data) {
+    return transaction(() => {
+      const { id } = requireUser(req);
+      const allOthers = data.others === true && data.id === undefined;
+      valid(
+        allOthers ||
+          (data.others === undefined &&
+            typeof data.id === 'string' &&
+            /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(data.id)),
+        'Escolha outra sessão.',
+      );
+      const sql = 'DELETE FROM auth_sessions WHERE user_id=? AND hash<>? AND expires>?';
+      const args = [id, sessionHash(req), Date.now()];
+      const result = allOthers
+        ? db.prepare(sql).run(...args)
+        : db.prepare(sql + ' AND id=?').run(...args, data.id);
+      if (!allOthers && !result.changes)
+        throw new RequestError(404, 'Sessão não encontrada ou já encerrada.');
+      if (result.changes) record(id, allOthers ? 'sessions.revoked' : 'session.revoked');
+      return { ...overview(req, id), revoked: result.changes };
+    });
+  }
+
+  function personalData(req, row) {
+    const id = row.id;
+    const workspace = db.prepare('SELECT revision,state FROM workspaces WHERE user_id=?').get(id);
+    record(id, 'account.exported');
+    return {
+      format: 'orbit-personal-v1',
+      exportedAt: new Date().toISOString(),
+      profile: {
+        ...publicUser(row),
+        created: row.created,
+        verified: !!row.verified,
+        role: roleOf(row, env),
+      },
+      workspace: workspace ? { revision: workspace.revision, state: JSON.parse(workspace.state) } : null,
+      files: db
+        .prepare('SELECT id,name,mime,size,created FROM files WHERE user_id=? ORDER BY created')
+        .all(id),
+      limits: limitsFor(row, env),
+      gatewayUsage:
+        db.prepare('SELECT utc_day,attempts FROM gateway_usage WHERE user_id=?').get(id) ?? null,
+      gatewayStats: db
+        .prepare(
+          'SELECT utc_day,provider,attempts,successes,failures,cancelled,latency_ms FROM gateway_stats WHERE user_id=? ORDER BY utc_day DESC,provider',
+        )
+        .all(id),
+      ...overview(req, id, 100),
+    };
+  }
+
+  async function sensitiveAction(req, res, data, action) {
+    const user = requireUser(req);
+    if (action === 'delete') {
+      valid(data.confirmation === 'EXCLUIR', 'Digite EXCLUIR para confirmar.');
+      if (user.role === 'owner')
+        throw new RequestError(403, 'Transfira a administração principal antes de excluir a conta.');
+    }
+    const password = action === 'password' ? readPassword(data.password) : null;
+    const currentPassword = readPassword(data.currentPassword);
+    limit('password:' + user.id, 5);
+    const stored = userByEmail.get(user.email).password_hash;
+    if (!(await matches(currentPassword, stored))) {
+      if (current(req)?.id === user.id) record(user.id, 'challenge.failed');
+      throw new RequestError(403, 'A senha atual está incorreta.');
+    }
+    const replacement = password ? await hashPassword(password) : null;
+    const result = transaction(() => {
+      // Credentials and permissions can change while scrypt is running.
+      const actor = requireUser(req);
+      const live = userByEmail.get(user.email);
+      if (actor.id !== user.id || live?.id !== user.id || live.password_hash !== stored)
+        throw new RequestError(401, 'Sua sessão mudou. Entre novamente.');
+      if (action === 'export') return personalData(req, live);
+      if (action === 'delete') {
+        if (roleOf(live, env) === 'owner')
+          throw new RequestError(403, 'Transfira a administração principal antes de excluir a conta.');
+        revoke(user.id);
+        db.prepare('DELETE FROM users WHERE id=?').run(user.id);
+        // Foreign keys erase the workspace, files, events and usage in this transaction.
+      } else {
+        db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(replacement, user.id);
+        revoke(user.id);
+        record(user.id, 'password.changed');
+      }
+      return { ok: true };
+    });
+    if (action !== 'export') res.setHeader('Set-Cookie', cookie('', 0));
+    return result;
   }
 
   async function processRequest(req, res) {
@@ -357,8 +442,8 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
     if (!actions.has(action)) throw new RequestError(404, 'Rota de conta não encontrada.');
     if (req.method !== 'POST') throw new RequestError(405, 'Use POST.');
     const ip = req.orbitClientIp ?? req.socket.remoteAddress;
-    limit('ip:' + ip, 80);
-    const data = await readBody(req, action === 'profile' ? 144 * 1024 : 8 * 1024);
+    if (action !== 'logout') limit('ip:' + ip, 80);
+    const data = await readJson(req, action === 'profile' ? 144 * 1024 : 8 * 1024);
 
     switch (action) {
       case 'register':
@@ -372,6 +457,7 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
         transaction(() => {
           const id = linkOwner(data.token, 'verify');
           db.prepare('UPDATE users SET verified=1 WHERE id=?').run(id);
+          record(id, 'account.verified');
           db.prepare('DELETE FROM auth_tokens WHERE user_id=? AND kind=?').run(id, 'verify');
         });
         break;
@@ -382,53 +468,43 @@ export function createAccounts({ db, env = {}, dev = false, sendMail }) {
           const id = linkOwner(data.token, 'reset');
           db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, id);
           revoke(id);
+          record(id, 'password.reset');
         });
         break;
       }
       case 'logout':
-        db.prepare('DELETE FROM auth_sessions WHERE hash=?').run(sessionHash(req));
+        transaction(() => {
+          const { id } = requireUser(req);
+          db.prepare('DELETE FROM auth_sessions WHERE hash=?').run(sessionHash(req));
+          record(id, 'session.ended');
+        });
         res.setHeader('Set-Cookie', cookie('', 0));
         break;
       case 'profile': {
         const user = requireUser(req);
         const name = readName(data.name);
         const avatar = readAvatar(data.avatar);
-        db.prepare('UPDATE users SET name=?,avatar=? WHERE id=?').run(name, avatar, user.id);
+        transaction(() => {
+          db.prepare('UPDATE users SET name=?,avatar=? WHERE id=?').run(name, avatar, user.id);
+          record(user.id, 'profile.updated');
+        });
         return { user: { ...user, name, avatar } };
       }
-      case 'password': {
-        const user = requireUser(req);
-        limit('password:' + user.id, 5);
-        const password = readPassword(data.password);
-        if (
-          !(await matches(readPassword(data.currentPassword), userByEmail.get(user.email).password_hash))
-        )
-          throw new RequestError(403, 'A senha atual está incorreta.');
-        const hash = await hashPassword(password);
-        transaction(() => {
-          requireUser(req);
-          db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash, user.id);
-          revoke(user.id);
-        });
-        res.setHeader('Set-Cookie', cookie('', 0));
-        break;
-      }
+      case 'sessions':
+        return overview(req, requireUser(req).id);
+      case 'revoke':
+        return endSessions(req, data);
+      case 'password':
+      case 'export':
+      case 'delete':
+        return sensitiveAction(req, res, data, action);
     }
     return { ok: true };
   }
 
   async function handle(req, res) {
-    let body;
-    try {
-      body = await processRequest(req, res);
-    } catch (error) {
-      if (!(error instanceof RequestError)) throw error;
-      res.statusCode = error.status;
-      body = { error: error.message, code: error.code };
-    }
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.end(JSON.stringify(body));
+    const body = await processRequest(req, res);
+    reply(res, 200, body);
   }
   return { handle, current };
 }

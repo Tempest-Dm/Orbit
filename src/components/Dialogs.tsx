@@ -344,9 +344,7 @@ export function SettingsDialog({
         <button
           className="secondary"
           disabled={busy}
-          onClick={() =>
-            download('orbit-backup.json', JSON.stringify(state, null, 2), 'application/json')
-          }
+          onClick={() => download('orbit-backup.json', JSON.stringify(state), 'application/json')}
         >
           <Download />
           Exportar backup
@@ -365,7 +363,7 @@ export function SettingsDialog({
             const f = input.files?.[0];
             if (!f) return;
             try {
-              if (f.size > 12 * 1024 * 1024) throw Error('O backup excede 12 MB.');
+              if (f.size > 12 * 1024 * 1024) throw Error('O backup excede 12 MiB.');
               load(parseState(JSON.parse(await f.text())));
             } catch (err) {
               warn(

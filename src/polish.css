@@ -369,3 +369,41 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.side-links .admin-link svg {
+  color: var(--accent);
+}
+.orbit-shell .sync-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 38px;
+  padding: 0;
+  color: var(--muted);
+  border-radius: var(--radius);
+}
+.orbit-shell .sync-check:enabled:hover {
+  background: var(--hover);
+  color: var(--accent);
+}
+.orbit-shell .sync-check:disabled {
+  opacity: 1;
+}
+.sync-alert {
+  background: var(--side);
+  border-bottom: 1px solid var(--line);
+}
+@media (max-width: 760px) {
+  .orbit-shell .sync-alert {
+    padding: 8px 12px;
+    gap: 6px;
+    font-size: 12px;
+    max-height: 32dvh;
+    overflow-y: auto;
+  }
+  .orbit-shell .sync-check {
+    min-width: 28px;
+    margin-left: -5px;
+  }
+}

@@ -1,7 +1,7 @@
 import { memo, Fragment, useState, useEffect, useRef, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Copy, WrapText } from 'lucide-react';
 
-function CodeBlock({
+const CodeBlock = memo(function CodeBlock({
   language,
   code,
   copy,
@@ -79,7 +79,8 @@ function CodeBlock({
       )}
     </div>
   );
-}
+});
+
 function inline(text: string): ReactNode[] {
   return text
     .split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|~~[^~\n]+~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g)

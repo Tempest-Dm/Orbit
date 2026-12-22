@@ -14,7 +14,9 @@ ORBIT_PUBLIC_URL=
 ORBIT_RESEND_KEY=
 ORBIT_MAIL_FROM=
 ORBIT_DATA_DIR=./data
+# Proprietário do Admin Center. Use um endereço confirmado sob seu controle.
 ORBIT_ADMIN_EMAIL=
+# Limite diário por conta em UTC. Na 2.2, zero bloqueia as tentativas.
 ORBIT_DAILY_REQUESTS=60
 # Use 1 somente se um proxy confiável for a única entrada e definir X-Forwarded-For.
 ORBIT_TRUST_PROXY=0
@@ -25,3 +27,14 @@ ORBIT_LIMIT_OPENROUTER=0
 ORBIT_LIMIT_GROQ=0
 ORBIT_LIMIT_GEMINI=0
 ORBIT_LIMIT_CLOUDFLARE=0
+
+# Orbit 2.2. Zero na cota individual impede novos envios ou uploads.
+# O armazenamento é independente do limite de 12 MiB do histórico.
+ORBIT_STORAGE_MIB=50
+# Total diário agregado do servidor em UTC. Zero desativa somente este teto.
+ORBIT_SERVER_DAILY_REQUESTS=0
+# Limites por minuto e de respostas simultâneas. Inteiros positivos.
+ORBIT_GATEWAY_RPM=30
+ORBIT_SERVER_RPM=300
+ORBIT_GATEWAY_CONCURRENCY=2
+ORBIT_SERVER_CONCURRENCY=20

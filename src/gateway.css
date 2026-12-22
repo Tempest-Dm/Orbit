@@ -264,3 +264,246 @@
     overflow: visible;
   }
 }
+
+/* Preferências por conta. A chave representa a escolha do usuário.
+   A coluna de estado mostra a última observação do servidor. */
+.gw-dashboard .gw-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.gw-settings .gw-panel {
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  min-width: 0;
+}
+.gw-settings .gw-panel:first-child {
+  grid-row: span 2;
+  display: flex;
+  flex-direction: column;
+}
+.gw-settings .gw-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 0 10px;
+}
+.gw-settings .gw-panel h3 {
+  font-size: 17px;
+  margin: 0;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.gw-settings .gw-panel header > span,
+.gw-settings .gw-panel p,
+.gw-daily li span {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+.gw-settings .gw-panel header svg {
+  color: var(--accent);
+  flex: none;
+}
+.gw-settings .gw-panel:first-child header span {
+  color: var(--accent);
+  font-weight: 600;
+}
+.gw-settings .gw-provider-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 55px;
+  padding: 11px 0;
+  line-height: 1.4;
+  flex: 1;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.gw-settings .gw-provider-switch:first-of-type {
+  margin-top: 14px;
+}
+.gw-settings .gw-panel:first-child .gw-provider-switch:last-child {
+  padding-bottom: 0;
+}
+.gw-settings .gw-provider-info {
+  display: grid;
+  gap: 3px;
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.gw-settings .gw-provider-info span,
+.gw-settings .gw-choice {
+  font-size: 13px;
+  color: var(--muted);
+}
+.gw-settings .gw-provider-switch:has(:checked) .gw-choice {
+  color: var(--accent);
+}
+.gw-settings .gw-provider-switch:has(:disabled) {
+  cursor: not-allowed;
+}
+.gw-settings .gw-provider-switch input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  display: grid;
+  flex: none;
+  align-items: center;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  padding: 3px;
+  border-radius: 14px;
+  border: 1px solid var(--muted);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: inherit;
+}
+.gw-settings .gw-provider-switch input::before {
+  content: '';
+  display: block;
+  border-radius: 50%;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+}
+.gw-settings .gw-provider-switch input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.gw-settings .gw-provider-switch input:checked::before {
+  transform: translateX(16px);
+}
+.gw-settings .gw-provider-switch input:focus-visible,
+.gw-settings .field:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+}
+.gw-settings .gw-provider-switch:hover .gw-provider-info strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.gw-settings .gw-context label {
+  display: inline-block;
+  font-weight: 500;
+  font-size: 13px;
+}
+.gw-settings .gw-context .field {
+  width: 100%;
+  margin: 7px 0 12px;
+  min-width: 0;
+}
+.gw-dashboard .gw-config-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 15px 0 4px;
+}
+.gw-config-actions .gw-config-feedback {
+  display: grid;
+  align-items: start;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  flex: 1 1 200px;
+  line-height: 1.5;
+}
+.gw-config-feedback .gw-save-error {
+  color: var(--danger);
+}
+.gw-config-actions .primary,
+.gw-config-actions .secondary {
+  min-height: 44px;
+}
+.gw-config-actions .primary[aria-disabled='true'] {
+  cursor: default;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.gw-config-actions svg {
+  flex-shrink: 0;
+}
+.gw-dashboard .gw-daily {
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.gw-daily ul {
+  list-style: none;
+  padding: 0;
+}
+.gw-daily li {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 5px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.gw-daily li strong {
+  min-width: 110px;
+}
+.gw-daily li span:last-child {
+  margin-left: auto;
+}
+@media (max-width: 1060px) {
+  .gw-dashboard .gw-settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gw-settings .gw-panel:first-child {
+    grid-row: auto;
+  }
+  .gw-settings .gw-panel {
+    padding: 14px;
+  }
+  .gw-daily li span:last-child {
+    margin-left: 0;
+  }
+  .gw-config-actions .gw-config-feedback {
+    flex-basis: 100%;
+  }
+  .gw-config-actions button {
+    flex: 1;
+  }
+}
+@media (max-width: 520px) {
+  .gw-dashboard .gw-settings {
+    gap: 10px;
+  }
+  .gw-settings .gw-panel {
+    padding: 13px;
+  }
+  .gw-settings .gw-provider-switch {
+    padding: 9px 0;
+  }
+  .gw-settings .gw-provider-info span,
+  .gw-settings .gw-choice {
+    font-size: 12px;
+  }
+  .gw-config-actions button {
+    padding-inline: 8px;
+    flex-direction: column;
+    line-height: 1.4;
+  }
+  .gw-config-actions button svg {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .gw-settings .gw-provider-switch input[type='checkbox'] {
+    appearance: auto;
+  }
+  .gw-settings .gw-provider-switch input::before {
+    display: none;
+  }
+}

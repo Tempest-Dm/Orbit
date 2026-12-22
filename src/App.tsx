@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -9,7 +11,7 @@ import {
 import { useOrbit } from './hooks/useOrbit';
 import { compactModel, describeDestination } from './core/destination';
 import { defaults, modelName } from './core/models';
-import { exportChat } from './core/storage';
+import { download, exportChat } from './core/storage';
 import { Sidebar } from './components/Sidebar';
 import { Conversation } from './components/Conversation';
 import { ModelsDialog, SettingsDialog } from './components/Dialogs';
@@ -50,6 +52,8 @@ import {
   Columns2,
   SquarePen,
   CloudCheck,
+  FolderOpen,
+  ShieldCheck,
   RefreshCw,
   TriangleAlert,
   UserRound,
@@ -61,6 +65,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
+const FilesPanel = lazy(() => import('./components/FilesPanel'));
+const AdminCenter = lazy(() => import('./components/AdminCenter'));
 const ideas = [
   {
     title: 'Criar ideias',
@@ -92,6 +98,8 @@ export type Dialog =
   | 'network'
   | 'universe'
   | 'commands'
+  | 'files'
+  | 'admin'
   | 'profile';
 export default function App({
   user,
@@ -102,11 +110,12 @@ export default function App({
   onUser: (user: User) => void;
   initial: Workspace;
 }) {
-  const o = useOrbit(initial);
   const [catalog, setCatalog] = useState<Model[]>(defaults);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [mobileSide, setMobileSide] = useState(false);
   const [prompt, setPrompt] = useState('');
+  const o = useOrbit(initial, !!prompt || !!dialog);
+  const canAdmin = user.role === 'owner' || user.role === 'admin';
   const input = useRef<HTMLTextAreaElement>(null);
   const [a, setA] = useState(() => readAppearance(o.state.theme === 'light'));
   // A docked desktop panel is a preference. A small-screen dialog opens only on demand.
@@ -300,6 +309,7 @@ export default function App({
   const commands: [string, LucideIcon, () => void][] = [
     ['Nova conversa', SquarePen, () => select(null)],
     ['Meu perfil', UserRound, () => open('profile')],
+    ['Meus arquivos', FolderOpen, () => open('files')],
     ['Modelos', Layers, () => open('models')],
     ['Gateway', Activity, () => open('gateway')],
     [
@@ -323,6 +333,7 @@ export default function App({
           : change({ ...a, sidebar: !a.sidebar }),
     ],
   ];
+  if (canAdmin) commands.push(['Orbit Admin Center', ShieldCheck, () => open('admin')]);
   const query = (value: string) =>
     value
       .normalize('NFD')
@@ -461,24 +472,24 @@ export default function App({
               <span className="chat-title" title={o.active?.title}>
                 {o.active?.title || 'Nova conversa'}
               </span>
-              <span
-                className="saved"
-                title={
-                  o.syncError
-                    ? 'Alterações pendentes'
-                    : o.saving
-                      ? 'Salvando…'
-                      : 'Histórico sincronizado'
-                }
+              <button
+                type="button"
+                className="saved sync-check"
+                title={o.status.message}
+                aria-label={o.status.message + ' Verificar sincronização'}
+                onClick={() => void o.flush()}
+                disabled={o.saving || o.conflict || o.status.phase === 'checking'}
               >
                 {o.syncError ? (
                   <TriangleAlert />
-                ) : o.saving ? (
+                ) : o.saving || o.status.phase === 'checking' ? (
                   <RefreshCw className="spin" />
+                ) : o.status.phase === 'deferred' ? (
+                  <RefreshCw />
                 ) : (
                   <CloudCheck />
                 )}
-              </span>
+              </button>
             </div>
             <div className="top-right">
               {o.active && (
@@ -531,12 +542,33 @@ export default function App({
           {o.syncError && (
             <div className="sync-alert" role="alert">
               {o.syncError}
-              <button className="secondary" onClick={() => open('settings')}>
-                Backup
+              <button
+                className="secondary"
+                onClick={() =>
+                  download('orbit-copia-local.json', JSON.stringify(o.state), 'application/json')
+                }
+              >
+                Baixar cópia local
               </button>
+              {o.conflict && (
+                <button
+                  className="secondary"
+                  disabled={o.busy || o.status.phase === 'resolving'}
+                  onClick={() => {
+                    if (
+                      confirm(
+                        'Carregar a versão do servidor? As alterações não salvas nesta aba serão descartadas. Salve uma cópia antes de continuar.',
+                      )
+                    )
+                      void o.resolveConflict();
+                  }}
+                >
+                  Carregar do servidor
+                </button>
+              )}
               {!o.conflict && (
                 <button className="secondary" onClick={() => void o.flush()}>
-                  Tentar salvar
+                  Tentar novamente
                 </button>
               )}
             </div>
@@ -600,11 +632,22 @@ export default function App({
           </>
         )}
       </div>
+      <Suspense
+        fallback={
+          <div className="toast" role="status">
+            Carregando painel…
+          </div>
+        }
+      >
+        {dialog === 'files' && <FilesPanel close={() => setDialog(null)} />}
+        {dialog === 'admin' && canAdmin && <AdminCenter user={user} close={() => setDialog(null)} />}
+      </Suspense>
       {dialog === 'profile' && (
         <Profile
           user={user}
           onUser={onUser}
           close={() => setDialog(null)}
+          unsaved={o.dirty()}
           busy={o.busy || o.saving}
           puter={o.signedIn}
           connect={() => void o.auth()}

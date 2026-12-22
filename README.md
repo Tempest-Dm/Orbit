@@ -1,14 +1,20 @@
-# Orbit 2.1.0
+# Orbit 2.2.0 · Foundation Completion
 
-Versão baseada no Orbit 1.4.1. O projeto inclui o código React + TypeScript, um servidor Node.js, SQLite, e-mails via Resend e a integração com os provedores de IA. A interface está em português do Brasil.
+O Orbit é uma aplicação de chat em português com streaming, comparação de modelos, histórico por conta e personalização visual. Inclui React, TypeScript, a API Node.js e o banco SQLite. A pasta `dist` traz a interface compilada.
 
-## O que mudou na versão 2.1
+## Antes de atualizar a 2.1
 
-- **Acesso**. Se um link tiver vencido ou já tiver sido usado, escolha **Pedir novo link**. Nome e e-mail são preservados após falhas de cadastro.
-- **Conversas**. O histórico mostra mais do título. Blocos de código permitem quebrar linhas. Ao mudar de chat durante uma resposta, você vê onde ela continua.
-- **Central do gateway**. Veja o provedor e a rota usados no último envio desta sessão, separados da seleção para a próxima pergunta. Os estados aparecem em texto e com ícones.
-- **Comparar modelos**. No celular, alterne entre A e B pelos nomes dos modelos e acompanhe o andamento de cada resposta. No computador, veja as duas lado a lado.
-- **Aparência e navegação**. As opções básicas e avançadas estão separadas. Use a lista de modelos para navegar sem o mapa 3D. Em telas pequenas, o painel do sistema só abre quando você o solicita.
+**Preserve o banco antes da primeira inicialização.** Siga o [procedimento de backup, migração e restauração](docs/BANCO.md). O primeiro acesso do servidor migra o esquema automaticamente. O modo local usa o mesmo banco pessoal da versão anterior, mesmo em outra pasta. Em produção, preserve o caminho de `ORBIT_DATA_DIR` ou o volume original. Pare a instância antiga antes da troca.
+
+Revise `ORBIT_ADMIN_EMAIL` e `ORBIT_DAILY_REQUESTS`. O e-mail configurado recebe o papel de proprietário após a confirmação. O valor diário zero, que na 2.1 caía no padrão de 60, agora bloqueia novas tentativas do servidor para contas que herdam esse limite. Use 60 ou deixe a variável ausente para manter o padrão. Valores inválidos ou acima de 100.000 impedem a inicialização.
+
+## Novidades da versão
+
+- **[Meu perfil](docs/CONTA.md)** permite consultar e encerrar sessões, acompanhar eventos, exportar os dados da conta e solicitar exclusão definitiva com senha e confirmação escrita. Alterar ou redefinir a senha revoga as sessões.
+- **[Admin Center](docs/ADMIN.md)** traz resumo da atividade, busca e filtros, papéis, suspensão, reativação, cotas individuais e auditoria. Para o primeiro acesso, configure `ORBIT_ADMIN_EMAIL` em `.env.local`, reinicie e entre com a conta confirmada correspondente. O painel não abre conversas nem arquivos de outros usuários.
+- **[Meus arquivos](docs/STORAGE.md)** guarda TXT, MD, PDF, PNG e JPEG em armazenamento privado local. O limite inicial é de 50 MiB por conta, 5 MiB por arquivo e 500 arquivos. Baixe os originais antes de excluir a conta. O JSON de exportação inclui metadados. Os arquivos não são enviados aos modelos.
+- **[Sincronização](docs/ARQUITETURA.md)** consulta a revisão de outras abas e dispositivos e tenta novamente após falhas temporárias. Em conflito, baixe uma cópia local antes de escolher a versão do servidor. A fila pendente vive na memória da aba.
+- **[Central do gateway](docs/GATEWAY.md)** mostra o estado dos provedores, cotas e uso. Ajuste provedores, Cloudflare e orçamento de contexto em **Configuração**. Limites internos do Orbit e preços ou limites externos são independentes.
 
 ## Abrir no VS Code
 
@@ -32,7 +38,7 @@ O servidor de desenvolvimento usa o mesmo endereço local. O Live Server do VS C
 
 ## Trazer conversas da versão 1.4.1
 
-Antes de trocar de versão, exporte um backup em **Preferences → Export backup**. Após entrar na sua conta no Orbit 2.1.0, abra **Preferências → Importar backup**. A importação substitui o histórico, modelo e instruções atuais após confirmação. Exporte o conteúdo atual antes de substituí-lo.
+Antes de trocar de versão, exporte um backup em **Preferences → Export backup**. Após entrar na sua conta no Orbit 2.2.0, abra **Preferências → Importar backup**. A importação substitui o histórico, modelo e instruções atuais após confirmação. Exporte o conteúdo atual antes de substituí-lo.
 
 Usando o mesmo navegador e o endereço original, você também pode escolher **Importar histórico local da versão anterior**, se houver dados. Faça isso apenas em um perfil pessoal. Nenhuma conversa antiga é enviada automaticamente. A cópia antiga no navegador permanece até que você a apague. Temas podem ser importados separadamente em **Aparência**.
 
@@ -48,3 +54,7 @@ Usando o mesmo navegador e o endereço original, você também pode escolher **I
 ## Colocar na internet
 
 Consulte [o guia de publicação](docs/PUBLICAR.md). A produção usa um único servidor com disco persistente, HTTPS e e-mail verificado. A pasta dist sozinha não fornece cadastro, histórico ou gateway. Os arquivos DESIGN.md e GATEWAY-V1.3.md em docs são registros das versões anteriores.
+
+## Documentação de engenharia
+
+Consulte a [arquitetura e os contratos](docs/ARQUITETURA.md), a [medição de desempenho](docs/PERFORMANCE.md), o [histórico de alterações](CHANGELOG.md) e o [relatório de entrega, testes e limitações](docs/VALIDACAO.md). As instruções de configuração para HTTPS, Resend, proxy, Docker e limites estão no [guia de publicação](docs/PUBLICAR.md).

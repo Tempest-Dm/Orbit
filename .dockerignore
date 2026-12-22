@@ -9,3 +9,5 @@
 !dist/**
 .env*
 *.sqlite*
+!scripts/
+!scripts/backup.mjs

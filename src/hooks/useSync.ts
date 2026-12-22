@@ -1,58 +1,90 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
-import { api, RequestError } from '../core/session';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, localKey, type Workspace } from '../core/session';
+import { createSync, saved } from '../core/sync';
 import type { State } from '../core/types';
 
-// Keep only the latest snapshot while a write is in flight. Never overwrite a newer tab.
-export function useSync(initialRevision: number) {
-  const revision = useRef(initialRevision);
-  const queue = useRef<State | null>(null);
-  const writing = useRef(false);
-  const conflict = useRef(false);
-  const [syncError, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const flush = useCallback(async function flush() {
-    if (writing.current || !queue.current || conflict.current) return;
-    writing.current = true;
-    setSaving(true);
-    setError('');
-    try {
-      while (queue.current) {
-        const state: State = queue.current;
-        const result = await api<{ revision: number }>('workspace', {
-          state,
-          revision: revision.current,
-        });
-        revision.current = result.revision;
-        if (state === queue.current) queue.current = null;
-      }
-    } catch (error) {
-      conflict.current = error instanceof RequestError && error.status === 409;
-      setError((error as Error).message);
-    } finally {
-      writing.current = false;
-      setSaving(false);
-    }
-  }, []);
-  const persist = useCallback(
-    (state: State) => {
-      queue.current = state;
-      void flush();
-    },
-    [flush],
+export function useSync(
+  initialRevision: number,
+  canApply: () => boolean,
+  accept: (s: State | null) => void,
+) {
+  const [status, update] = useState(saved);
+  const channel = useRef<BroadcastChannel | null>(null);
+  const actions = useRef({ canApply, accept });
+  actions.current = { canApply, accept };
+  const timer = useRef<number | undefined>(undefined);
+  const [sync] = useState(() =>
+    createSync(initialRevision, {
+      version: async () => (await api<{ revision: number }>('workspace/revision')).revision,
+      fetchState: () => api<Workspace>('workspace'),
+      write: async (state, revision) =>
+        (await api<{ revision: number }>('workspace', { state, revision })).revision,
+      status: (s) => {
+        if (s.phase === 'saved' || s.phase === 'conflict' || s.phase === 'error')
+          clearTimeout(timer.current);
+        update(s);
+      },
+      canApply: () => actions.current.canApply(),
+      accept: (s) => actions.current.accept(s),
+      notify: (revision) => {
+        try {
+          channel.current?.postMessage(revision);
+        } catch {}
+      },
+      retryIn: (ms) => {
+        clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => void sync.check(true), ms);
+      },
+    }),
   );
+  const refresh = useCallback(() => sync.check(true), [sync]);
   useEffect(() => {
+    sync.start();
     function pending(e: BeforeUnloadEvent) {
-      if (queue.current && !document.documentElement.hasAttribute('data-expired')) {
+      if (sync.dirty() && !document.documentElement.hasAttribute('data-expired')) {
         e.preventDefault();
         e.returnValue = true;
       }
     }
-    window.addEventListener('beforeunload', pending);
-    window.addEventListener('online', flush);
-    return () => {
-      window.removeEventListener('beforeunload', pending);
-      window.removeEventListener('online', flush);
+    const pull = () => {
+      if (!document.hidden && navigator.onLine) void sync.check();
     };
-  }, [flush]);
-  return { saving, syncError, persist, flush, conflict: conflict.current };
+    const online = () => void refresh();
+    const poll = window.setInterval(pull, 20000);
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bus = new BroadcastChannel(localKey('orbit-revisions'));
+      channel.current = bus;
+      bus.onmessage = pull;
+    }
+    window.addEventListener('online', online);
+    window.addEventListener('focus', pull);
+    document.addEventListener('visibilitychange', pull);
+    window.addEventListener('beforeunload', pending);
+    return () => {
+      sync.stop();
+      clearTimeout(timer.current);
+      clearInterval(poll);
+      channel.current?.close();
+      channel.current = null;
+      window.removeEventListener('online', online);
+      window.removeEventListener('focus', pull);
+      document.removeEventListener('visibilitychange', pull);
+      window.removeEventListener('beforeunload', pending);
+    };
+  }, [sync, refresh]);
+  useEffect(() => {
+    if (status.phase === 'deferred' && canApply()) void sync.check();
+  }, [status, canApply, sync]);
+  return {
+    status,
+    dirty: sync.dirty,
+    saving: status.phase === 'saving',
+    syncError: ['conflict', 'resolving', 'error', 'offline'].includes(status.phase)
+      ? status.message
+      : '',
+    conflict: status.phase === 'conflict' || status.phase === 'resolving',
+    resolveConflict: sync.resolveConflict,
+    persist: sync.persist,
+    flush: refresh,
+  };
 }

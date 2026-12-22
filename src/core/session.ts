@@ -1,5 +1,11 @@
 import type { State } from './types';
-export type User = { id: string; name: string; email: string; avatar: string };
+export type User = {
+  role?: 'owner' | 'admin' | 'user';
+  id: string;
+  name: string;
+  email: string;
+  avatar: string;
+};
 export type Workspace = { revision: number; state: State | null };
 let account = '';
 export function bindUser(id: string) {
@@ -33,7 +39,10 @@ export async function api<T = void>(route: string, payload?: unknown): Promise<T
     throw new RequestError('Sem conexão com o Orbit. Verifique sua rede e tente novamente.', 0);
   }
   const data = await response.json().catch(() => null);
-  if (!response.ok || !data) {
+  // A lost response can follow a committed write. Synchronization must retry
+  // with the same revision and payload until the acknowledgement is complete.
+  if (response.ok && !data) throw new RequestError('Resposta incompleta. Confira a conexão.', 0);
+  if (!response.ok) {
     if (response.status === 401 && route !== 'auth/login')
       window.dispatchEvent(new Event('orbit-expired'));
     throw new RequestError(

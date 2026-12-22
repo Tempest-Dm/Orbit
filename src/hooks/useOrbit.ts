@@ -10,8 +10,7 @@ import { useSync } from './useSync';
 import type { Workspace } from '../core/session';
 import { signInTheme } from '../core/signInTheme';
 import { SMART } from '../core/advanced';
-export function useOrbit(initial: Workspace) {
-  const sync = useSync(initial.revision);
+export function useOrbit(initial: Workspace, editing = false) {
   const [state, setState] = useState<State>(() =>
     initial.state ? parseState(initial.state) : { ...fresh(), model: SMART, theme: signInTheme() },
   );
@@ -26,6 +25,18 @@ export function useOrbit(initial: Workspace) {
     status: 'Aguardando rota' | 'Em andamento' | 'Concluído' | 'Falha' | 'Interrompido';
   }>();
   const running = useRef<Run | null>(null);
+  const sync = useSync(
+    initial.revision,
+    () => !running.current && !editing && !document.querySelector('dialog[open], .edit-message'),
+    (newState) => {
+      const next = newState ? parseState(newState) : { ...fresh(), model: SMART, theme: signInTheme() };
+      // Keep the current conversation open when someone else navigates on another device.
+      const active = ref.current.active;
+      if (active && next.chats.some((c) => c.id === active)) next.active = active;
+      ref.current = next;
+      setState(next);
+    },
+  );
   const [signedIn, setSignedIn] = useState(false);
   const authLock = useRef(false);
   const toast = useCallback((s: string) => {
